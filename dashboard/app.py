@@ -176,6 +176,21 @@ def baca_validasi(file):
     raise ValueError(f"File tidak bisa dibaca sebagai tabel ({galat})")
 
 
+def lengkapi_hasil(df, persen_batas):
+    """Lengkapi kolom yang belum ada (rank_if, prioritas, alasan_statistik) dari skor_if."""
+    df = df.copy()
+    if "rank_if" not in df.columns:
+        df["rank_if"] = df["skor_if"].rank(ascending=False, method="first").astype(int)
+    if "prioritas" not in df.columns:
+        n_batas = int(np.ceil(persen_batas / 100 * len(df)))
+        n_atas = int(np.ceil(0.01 * len(df)))
+        df["prioritas"] = np.select([df["rank_if"] <= n_atas, df["rank_if"] <= n_batas],
+                                    ["HIGH", "MEDIUM"], default="NORMAL")
+    if "alasan_statistik" not in df.columns:
+        df["alasan_statistik"] = ""
+    return df
+
+
 # ------------------------------------------------------------------ alasan dalam bahasa sederhana
 ALASAN = {
     "z_log_qty_kelompok": ("QTY {l} besar dari biasanya untuk tipe transaksi ini",
@@ -317,15 +332,8 @@ if "skor_if" not in out.columns:
     st.error("Hasil analisis tidak punya kolom 'skor_if'. Paket anomali_bdp perlu disesuaikan dengan Notebook 03.")
     st.write("Kolom yang tersedia:", list(out.columns))
     st.stop()
-if "rank_if" not in out.columns:
-    out["rank_if"] = out["skor_if"].rank(ascending=False, method="first").astype(int)
-if "prioritas" not in out.columns:
-    n_batas = int(np.ceil(persen / 100 * len(out)))
-    n_atas = int(np.ceil(0.01 * len(out)))
-    out["prioritas"] = np.select([out["rank_if"] <= n_atas, out["rank_if"] <= n_batas],
-                                 ["HIGH", "MEDIUM"], default="NORMAL")
-if "alasan_statistik" not in out.columns:
-    out["alasan_statistik"] = ""
+persen_hasil = st.session_state.get("param_run", {}).get("persen", persen)
+out = lengkapi_hasil(out, persen_hasil)
 
 semua = out.assign(prioritas_label=out["prioritas"].astype(str))
 kolom_audit = [c for c in NAMA_AUDIT if c in semua.columns]
@@ -569,7 +577,8 @@ with tab[4]:
                 val = val.rename(columns={"penilaian": "valid_anomali"})
             # file Warehouse tidak membawa kolom prioritas, ambil dari hasil analisis lewat ID_BARIS_ASAL
             if "prioritas" not in val.columns and "ID_BARIS_ASAL" in val.columns:
-                peta_pri = pd.concat([x[["ID_BARIS_ASAL", "prioritas"]] for x in h.hasil.values()])
+                peta_pri = pd.concat([lengkapi_hasil(x, persen_hasil)[["ID_BARIS_ASAL", "prioritas"]]
+                                 for x in h.hasil.values() if "skor_if" in x.columns])
                 peta_pri = dict(zip(peta_pri["ID_BARIS_ASAL"].astype(str), peta_pri["prioritas"].astype(str)))
                 val["prioritas"] = val["ID_BARIS_ASAL"].astype(str).map(peta_pri)
         if val is None:

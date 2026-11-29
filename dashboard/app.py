@@ -425,14 +425,8 @@ with tab[2]:
         fig.update_layout(title="Sebaran nilai transaksi (skala log10)", xaxis_title="log10 nilai (Rp)",
                           yaxis_title="jumlah baris")
         st.plotly_chart(tata(fig, 320), width="stretch")
-    pf = out.groupby("nama_file_sumber").agg(baris=("NO SHIPMENT", "size"), hari=("TGL SHIPMENT", "nunique"))
-    pf["baris_per_hari_aktif"] = pf["baris"] / pf["hari"]
-    fig = px.bar(pf.reset_index(), x="nama_file_sumber", y="baris_per_hari_aktif", color_discrete_sequence=[AKSEN],
-                 title="Baris per hari aktif, menurut file sumber")
-    fig.update_layout(xaxis_title="", yaxis_title="baris per hari aktif")
-    st.plotly_chart(tata(fig, 300), width="stretch")
     st.caption("Data berasal dari laporan berkala, jadi tidak semua hari tercatat. "
-               "Tanggal kosong belum tentu berarti tidak ada transaksi, dan jumlah data tiap file berbeda-beda.")
+               "Tanggal kosong belum tentu berarti tidak ada transaksi.")
 
     st.markdown("### Cara kerja")
     m1, m2, m3 = st.columns(3)

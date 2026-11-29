@@ -333,25 +333,25 @@ with tab[1]:
             "Produk": d["PRODUCT"], "QTY": d["QTY"], "Satuan": d["UOM BDP"], "Nilai (Rp)": d["TOTAL HPC BDP"],
             "Skor": d["skor_if"].round(3), "Alasan": d["alasan_statistik"].map(kalimat_alasan),
         })
-        st.dataframe(tampil, width="stretch", hide_index=True, height=360,
-                     column_config={"Nilai (Rp)": st.column_config.NumberColumn(format="%d"),
-                                    "Alasan": st.column_config.TextColumn(width="large")})
+        st.caption("Klik satu baris pada tabel untuk melihat detailnya di bawah.")
+        event = st.dataframe(tampil, width="stretch", hide_index=True, height=360,
+                             on_select="rerun", selection_mode="single-row", key="tabel_baris",
+                             column_config={"Nilai (Rp)": st.column_config.NumberColumn(format="%d"),
+                                            "Alasan": st.column_config.TextColumn(width="large")})
         st.download_button("Unduh daftar (CSV)", d.drop(columns=["_u", "audit_kuat"], errors="ignore")
                            .to_csv(index=False).encode("utf-8-sig"), file_name=f"daftar_transaksi_{jenis.lower()}.csv",
                            mime="text/csv")
 
         # ---- detail satu baris
-        st.markdown("### Detail satu baris")
+        st.markdown("### Detail baris")
+        terpilih = event.selection.rows
         if d.empty:
             st.info("Tidak ada baris yang cocok dengan filter.")
+        elif not terpilih or terpilih[0] >= len(d):
+            st.info("Belum ada baris yang dipilih. Klik salah satu baris pada tabel di atas.")
         else:
-            d_pilih = d.head(2000)
-            peta = {i: f"{i} ({p}) {n}" for i, p, n in
-                    zip(d_pilih["ID_BARIS_ASAL"], d_pilih["prioritas_label"], d_pilih["PRODUCT"])}
-            if len(d) > len(d_pilih):
-                st.caption("Daftar pilihan dibatasi 2.000 baris teratas dari hasil filter.")
-            pilih = st.selectbox("Pilih baris", list(peta), format_func=lambda x: peta[x])
-            baris = d[d["ID_BARIS_ASAL"] == pilih].iloc[0]
+            baris = d.iloc[terpilih[0]]
+            pilih = baris["ID_BARIS_ASAL"]
             lain = out[(out["PRODUCT CODE"] == baris["PRODUCT CODE"]) & (out["ID_BARIS_ASAL"] != pilih)]
             with st.container(border=True):
                 st.markdown(f"**Baris {html.escape(str(pilih))}** &nbsp; "

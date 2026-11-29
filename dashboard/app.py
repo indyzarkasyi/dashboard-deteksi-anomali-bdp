@@ -164,6 +164,40 @@ def kalimat_alasan(teks, maks=2):
     return "; ".join(daftar_alasan(teks)[:maks])
 
 
+# ------------------------------------------------------------------ pop-up detail
+@st.dialog("Detail baris", width="large")
+def tampilkan_detail(baris, out, kolom_audit):
+    pilih = baris["ID_BARIS_ASAL"]
+    lain = out[(out["PRODUCT CODE"] == baris["PRODUCT CODE"]) & (out["ID_BARIS_ASAL"] != pilih)]
+    st.markdown(f"**Baris {html.escape(str(pilih))}** &nbsp; "
+                f'<span class="badge" style="background:{WARNA[baris["prioritas_label"]]};color:#fff">'
+                f'{baris["prioritas_label"]}</span>', unsafe_allow_html=True)
+    a, b = st.columns(2)
+    a.markdown("**Transaksi**")
+    a.markdown(f"- Shipment: {baris['NO SHIPMENT']}\n- Tanggal: {baris['TGL SHIPMENT']:%d-%m-%Y}\n"
+               f"- Tipe: {baris['TIPE TRANSAKSI']}\n- Produk: {baris['PRODUCT']}\n"
+               f"- QTY: {angka(baris['QTY'])} {baris['UOM BDP']}\n"
+               f"- Harga (HPC): Rp{angka(baris['HPC BDP'])}\n- Nilai: Rp{angka(baris['TOTAL HPC BDP'])}")
+    b.markdown("**Dibanding kebiasaan produk ini**")
+    if lain.empty:
+        b.markdown("Belum ada baris lain dengan produk yang sama.")
+    else:
+        mq, mh = lain["QTY"].median(), lain["HPC BDP"].median()
+        teks = [f"- Pembanding: {angka(len(lain))} baris lain"]
+        if mq > 0:
+            teks.append(f"- QTY biasa: {angka(mq)} (baris ini {kali(baris['QTY'] / mq)})")
+        if mh > 0:
+            teks.append(f"- Harga biasa: Rp{angka(mh)} (baris ini {kali(baris['HPC BDP'] / mh)})")
+        b.markdown("\n".join(teks))
+    st.markdown("**Alasan**")
+    st.markdown("\n".join(f"- {k}" for k in daftar_alasan(baris["alasan_statistik"])))
+    st.caption(f"Peringkat Isolation Forest: {angka(baris['rank_if'])} dari {angka(len(out))}")
+    kena = [NAMA_AUDIT[k] for k in kolom_audit if bool(baris[k])]
+    st.caption("Aturan audit yang terpenuhi: " + (", ".join(kena) if kena else "tidak ada"))
+    if baris["prioritas_label"] != "NORMAL":
+        st.caption("Status: menunggu validasi Warehouse.")
+
+
 # ------------------------------------------------------------------ panel kiri
 logo_bytes = LOGO_BAWAAN.read_bytes() if LOGO_BAWAAN.exists() else None
 
@@ -333,7 +367,7 @@ with tab[1]:
             "Produk": d["PRODUCT"], "QTY": d["QTY"], "Satuan": d["UOM BDP"], "Nilai (Rp)": d["TOTAL HPC BDP"],
             "Skor": d["skor_if"].round(3), "Alasan": d["alasan_statistik"].map(kalimat_alasan),
         })
-        st.caption("Klik satu baris pada tabel untuk melihat detailnya di bawah.")
+        st.caption("Klik satu baris pada tabel untuk melihat detailnya.")
         event = st.dataframe(tampil, width="stretch", hide_index=True, height=360,
                              on_select="rerun", selection_mode="single-row", key="tabel_baris",
                              column_config={"Nilai (Rp)": st.column_config.NumberColumn(format="%d"),
@@ -342,45 +376,20 @@ with tab[1]:
                            .to_csv(index=False).encode("utf-8-sig"), file_name=f"daftar_transaksi_{jenis.lower()}.csv",
                            mime="text/csv")
 
-        # ---- detail satu baris
-        st.markdown("### Detail baris")
+        # ---- detail baris: muncul sebagai pop-up saat baris diklik
         terpilih = event.selection.rows
         if d.empty:
             st.info("Tidak ada baris yang cocok dengan filter.")
         elif not terpilih or terpilih[0] >= len(d):
-            st.info("Belum ada baris yang dipilih. Klik salah satu baris pada tabel di atas.")
+            st.session_state["detail_terakhir"] = None
         else:
-            baris = d.iloc[terpilih[0]]
-            pilih = baris["ID_BARIS_ASAL"]
-            lain = out[(out["PRODUCT CODE"] == baris["PRODUCT CODE"]) & (out["ID_BARIS_ASAL"] != pilih)]
-            with st.container(border=True):
-                st.markdown(f"**Baris {html.escape(str(pilih))}** &nbsp; "
-                            f'<span class="badge" style="background:{WARNA[baris["prioritas_label"]]};color:#fff">'
-                            f'{baris["prioritas_label"]}</span>', unsafe_allow_html=True)
-                a, b, c = st.columns(3)
-                a.markdown("**Transaksi**")
-                a.markdown(f"- Shipment: {baris['NO SHIPMENT']}\n- Tanggal: {baris['TGL SHIPMENT']:%d-%m-%Y}\n"
-                           f"- Tipe: {baris['TIPE TRANSAKSI']}\n- Produk: {baris['PRODUCT']}\n"
-                           f"- QTY: {angka(baris['QTY'])} {baris['UOM BDP']}\n"
-                           f"- Harga (HPC): Rp{angka(baris['HPC BDP'])}\n- Nilai: Rp{angka(baris['TOTAL HPC BDP'])}")
-                b.markdown("**Dibanding kebiasaan produk ini**")
-                if lain.empty:
-                    b.markdown("Belum ada baris lain dengan produk yang sama.")
-                else:
-                    mq, mh = lain["QTY"].median(), lain["HPC BDP"].median()
-                    teks = [f"- Pembanding: {angka(len(lain))} baris lain"]
-                    if mq > 0:
-                        teks.append(f"- QTY biasa: {angka(mq)} (baris ini {kali(baris['QTY'] / mq)})")
-                    if mh > 0:
-                        teks.append(f"- Harga biasa: Rp{angka(mh)} (baris ini {kali(baris['HPC BDP'] / mh)})")
-                    b.markdown("\n".join(teks))
-                c.markdown("**Alasan**")
-                c.markdown("\n".join(f"- {k}" for k in daftar_alasan(baris["alasan_statistik"])))
-                st.caption(f"Peringkat Isolation Forest: {angka(baris['rank_if'])} dari {angka(len(out))}")
-                kena = [NAMA_AUDIT[k] for k in kolom_audit if bool(baris[k])]
-                st.caption("Aturan audit yang terpenuhi: " + (", ".join(kena) if kena else "tidak ada"))
-                if baris["prioritas_label"] != "NORMAL":
-                    st.caption("Status: menunggu validasi Warehouse.")
+            baris_dipilih = d.iloc[terpilih[0]]
+            id_dipilih = (jenis, str(baris_dipilih["ID_BARIS_ASAL"]))
+            if st.session_state.get("detail_terakhir") != id_dipilih:
+                st.session_state["detail_terakhir"] = id_dipilih
+                tampilkan_detail(baris_dipilih, out, kolom_audit)
+            elif st.button("Buka detail baris terpilih"):
+                tampilkan_detail(baris_dipilih, out, kolom_audit)
     else:
         ship = prioritas_shipment(out).reset_index()
         ship = ship[ship["prioritas_shipment"].isin(pil_p)]

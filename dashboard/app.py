@@ -468,13 +468,6 @@ with tab[2]:
 
 # ------------------------------------------------------------------ 4 metode
 with tab[3]:
-    st.markdown("### Alur analisis")
-    st.markdown("1. Data BDP Kirim dan Terima dibersihkan, data mentah tidak diubah.\n"
-                "2. Setiap baris dibuat fitur, misalnya perbandingan QTY dan harga dengan kebiasaan produk dan tipe transaksi.\n"
-                "3. Isolation Forest memberi skor kejanggalan pada tiap baris.\n"
-                "4. Baris diurutkan menurut skor, lalu diberi prioritas HIGH, MEDIUM, atau NORMAL.\n"
-                "5. Daftar kandidat diberikan ke Warehouse untuk divalidasi.")
-
     st.markdown("### Metode yang dipakai")
     m1, m2, m3 = st.columns(3)
     m1.markdown('<div class="kartu"><b>Isolation Forest</b><br><span style="font-size:.9rem">'
@@ -488,10 +481,6 @@ with tab[3]:
                 'Pengecekan terpisah, misalnya harga nol, lonjakan harga, dan retur tanpa dokumen referensi. '
                 'Dipakai sebagai pembanding, tidak mengubah prioritas.'
                 '</span></div>', unsafe_allow_html=True)
-
-    st.markdown("### Fitur yang dipakai model")
-    st.dataframe(pd.DataFrame([{"Fitur": k, "Tingkat": v[0], "Arti": v[1]} for k, v in FITUR.items()]),
-                 width="stretch", hide_index=True)
 
     st.markdown("### Pengaturan yang dipakai")
     pr = st.session_state.get("param_run", {"persen": persen, "seed": int(seed), "pohon": int(pohon)})

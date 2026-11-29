@@ -19,17 +19,25 @@ import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from anomali_bdp import Parameter, buat_data_sintetis, jalankan_pipeline          # noqa: E402
-from anomali_bdp.prioritas import prioritas_shipment, ringkasan_prioritas, tabel_sensitivitas  # noqa: E402
+from anomali_bdp import Parameter, buat_data_sintetis, jalankan_pipeline  # noqa: E402
 
-# ------------------------------------------------------------------ tampilan
+# ------------------------------------------------------------------ pengaturan tampilan
 AKSEN = "#1B4DA1"
-WARNA = {"HIGH": "#D32F2F", "MEDIUM": "#F57C00", "LOW": "#D4A400", "NORMAL": "#9AA5B1"}
-URUTAN = {"HIGH": 0, "MEDIUM": 1, "LOW": 2, "NORMAL": 3}
+WARNA = {"HIGH": "#D32F2F", "MEDIUM": "#F57C00", "NORMAL": "#9AA5B1"}
+URUTAN = {"HIGH": 0, "MEDIUM": 1, "NORMAL": 2}
+KODE = {"HIGH": 2, "MEDIUM": 1, "NORMAL": 0}
+BALIK = {v: k for k, v in KODE.items()}
 PENJELASAN = {
-    "HIGH": "Minimal 2 sinyal sepakat (Isolation Forest, LOF, atau aturan audit). Diperiksa lebih dulu.",
-    "MEDIUM": "1 sinyal dari Isolation Forest atau aturan audit. Perlu dipantau.",
-    "LOW": "1 sinyal hanya dari LOF. Sifatnya informasi.",
+    "HIGH": "1% baris dengan skor Isolation Forest tertinggi. Diperiksa lebih dulu.",
+    "MEDIUM": "Di luar 1% teratas, tapi masih masuk batas kandidat. Perlu dipantau.",
+    "NORMAL": "Di luar batas kandidat. Tetap ditampilkan di tab Daftar Transaksi.",
+}
+NAMA_AUDIT = {
+    "audit_hpc_nol": "Harga nol",
+    "audit_lonjakan_harga": "Lonjakan harga",
+    "audit_retur_tanpa_referensi": "Retur tanpa dokumen referensi",
+    "audit_cabang_langka": "Cabang jarang muncul",
+    "audit_shipment_kembar": "Shipment kembar",
 }
 LOGO_BAWAAN = Path(__file__).resolve().parent / "assets" / "logo.png"
 
@@ -82,6 +90,46 @@ def log10_aman(seri):
     return np.log10(s.where(s > 0)).dropna()
 
 
+# ------------------------------------------------------------------ hitungan prioritas
+def hitung_prioritas(out):
+    return out["prioritas"].astype(str).value_counts().reindex(list(URUTAN), fill_value=0)
+
+
+def prioritas_shipment(out):
+    o = out.assign(_kode=out["prioritas"].astype(str).map(KODE))
+    ship = o.groupby("NO SHIPMENT").agg(
+        tgl=("TGL SHIPMENT", "first"),
+        tipe=("TIPE TRANSAKSI", "first"),
+        n_baris=("ID_BARIS_ASAL", "size"),
+        n_baris_tinjau=("_kode", lambda s: int((s > 0).sum())),
+        kode=("_kode", "max"),
+        skor_if_maks=("skor_if", "max"),
+        total_nilai=("TOTAL HPC BDP", "sum"),
+    )
+    ship["prioritas_shipment"] = ship["kode"].map(BALIK)
+    return ship.sort_values(["kode", "skor_if_maks"], ascending=False).drop(columns="kode")
+
+
+def tabel_sensitivitas(out, daftar_persen=(0.01, 0.02, 0.03, 0.05, 0.10)):
+    n_total = len(out)
+    nilai_total = out["TOTAL HPC BDP"].sum()
+    kolom_harga = [c for c in ("audit_hpc_nol", "audit_lonjakan_harga") if c in out.columns]
+    audit_harga = out[kolom_harga].any(axis=1) if kolom_harga else pd.Series(False, index=out.index)
+    baris = []
+    for p in daftar_persen:
+        kandidat = out["rank_if"] <= int(np.ceil(p * n_total))
+        nilai = out.loc[kandidat, "TOTAL HPC BDP"].sum()
+        baris.append({
+            "batas": f"{p:.0%}",
+            "Jumlah baris": int(kandidat.sum()),
+            "Shipment terlibat": out.loc[kandidat, "NO SHIPMENT"].nunique(),
+            "% nilai uang": nilai / nilai_total * 100 if nilai_total else 0,
+            "% audit harga tercakup": ((audit_harga & kandidat).sum() / audit_harga.sum() * 100
+                                       if audit_harga.sum() > 0 else np.nan),
+        })
+    return pd.DataFrame(baris).set_index("batas")
+
+
 # ------------------------------------------------------------------ alasan dalam bahasa sederhana
 ALASAN = {
     "z_log_qty_kelompok": ("QTY {l} besar dari biasanya untuk tipe transaksi ini",
@@ -108,8 +156,7 @@ def daftar_alasan(teks):
     for fitur, z in POLA_ALASAN.findall(str(teks)):
         z = float(z)
         positif, negatif = ALASAN.get(fitur, (fitur, fitur))
-        kalimat = (positif if z >= 0 else negatif).format(l="jauh lebih" if abs(z) >= 5 else "lebih")
-        hasil.append(kalimat)
+        hasil.append((positif if z >= 0 else negatif).format(l="jauh lebih" if abs(z) >= 5 else "lebih"))
     return hasil or [str(teks)]
 
 
@@ -118,9 +165,7 @@ def kalimat_alasan(teks, maks=2):
 
 
 # ------------------------------------------------------------------ panel kiri
-logo_bytes = None
-if LOGO_BAWAAN.exists():
-    logo_bytes = LOGO_BAWAAN.read_bytes()
+logo_bytes = LOGO_BAWAAN.read_bytes() if LOGO_BAWAAN.exists() else None
 
 st.sidebar.markdown("### Pengaturan")
 sumber = st.sidebar.radio("Sumber data", ["Data contoh", "Unggah CSV sendiri"])
@@ -133,7 +178,6 @@ persen = st.sidebar.slider("Batas kandidat (% baris teratas)", 1, 10, 3,
 with st.sidebar.expander("Pengaturan lanjutan"):
     seed = st.number_input("Seed acak", value=42, step=1)
     pohon = st.number_input("Jumlah pohon Isolation Forest", value=300, min_value=50, max_value=1000, step=50)
-    k_lof = st.number_input("Tetangga LOF (k)", value=20, min_value=5, max_value=100, step=5)
 with st.sidebar.expander("Tampilan (opsional)"):
     nama_pt = st.text_input("Nama perusahaan", value="")
     logo_unggah = st.file_uploader("Logo (PNG/JPG)", type=["png", "jpg", "jpeg"])
@@ -142,7 +186,7 @@ with st.sidebar.expander("Tampilan (opsional)"):
 jalan = st.sidebar.button("Jalankan analisis", type="primary", width="stretch")
 st.sidebar.caption("Hasil analisis adalah daftar baris yang perlu dicek, bukan kesimpulan bahwa baris itu salah.")
 
-param = Parameter(persen_tinjau=persen / 100, seed=int(seed), n_estimators=int(pohon), k_lof=int(k_lof))
+param = Parameter(persen_tinjau=persen / 100, seed=int(seed), n_estimators=int(pohon))
 
 if jalan or "hasil" not in st.session_state:
     try:
@@ -176,7 +220,7 @@ with kiri:
     st.markdown("# Deteksi Anomali Transaksi Gudang")
     if nama_pt.strip():
         st.markdown(f'<div class="sub">{html.escape(nama_pt.strip())}</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub">Data pengiriman dan penerimaan barang, dianalisis dengan Isolation Forest dan LOF</div>',
+    st.markdown('<div class="sub">Data pengiriman dan penerimaan barang, dianalisis dengan Isolation Forest</div>',
                 unsafe_allow_html=True)
     if contoh:
         st.markdown('<span class="badge b-contoh">Data contoh</span>', unsafe_allow_html=True)
@@ -184,33 +228,24 @@ with kiri:
         st.markdown('<span class="badge b-unggah">Data unggahan</span>', unsafe_allow_html=True)
 with kanan:
     jenis = st.radio("Jenis BDP", ["KIRIM", "TERIMA"], horizontal=True)
-out = h.hasil[jenis]
-daftar = h.daftar_tinjau(jenis)
-daftar = daftar.assign(prioritas_label=daftar["prioritas_label"].astype(str))
 
-# gabungkan baris normal supaya ikut tampil
-normal = out[~out["ID_BARIS_ASAL"].isin(daftar["ID_BARIS_ASAL"])].copy()
-normal["prioritas_label"] = "NORMAL"
-normal["alasan_statistik"] = ""
-normal["sumber_tinjau"] = "-"
-for kolom in ("skor_if", "rank_if"):
-    if kolom not in normal.columns:
-        normal[kolom] = np.nan
-semua = pd.concat([daftar, normal], ignore_index=True)
+out = h.hasil[jenis]
+semua = out.assign(prioritas_label=out["prioritas"].astype(str))
+kolom_audit = [c for c in NAMA_AUDIT if c in semua.columns]
 
 st.write("")
 tab = st.tabs(["Ringkasan", "Daftar Transaksi", "Data dan Metode"])
 
 # ------------------------------------------------------------------ 1 ringkasan
 with tab[0]:
-    r = ringkasan_prioritas(out)
-    n_tinjau = sum(int(r.loc[p, "baris"]) for p in ("HIGH", "MEDIUM", "LOW"))
-    n_normal = len(out) - n_tinjau
+    r = hitung_prioritas(out)
+    n_tinjau = int(r["HIGH"] + r["MEDIUM"])
+    n_ship_tinjau = semua.loc[semua["prioritas_label"] != "NORMAL", "NO SHIPMENT"].nunique()
     kartu = [
         ("Baris dianalisis", angka(len(out)), f"{angka(out['NO SHIPMENT'].nunique())} shipment"),
         ("Kandidat anomali", angka(n_tinjau), f"{persen_id(n_tinjau / len(out))} dari seluruh baris"),
-        ("Prioritas HIGH", angka(r.loc["HIGH", "baris"]), "diperiksa lebih dulu"),
-        ("Shipment terdampak", angka(daftar["NO SHIPMENT"].nunique()), "memuat minimal 1 kandidat"),
+        ("Prioritas HIGH", angka(r["HIGH"]), "diperiksa lebih dulu"),
+        ("Shipment terdampak", angka(n_ship_tinjau), "memuat minimal 1 kandidat"),
     ]
     for kol, (judul, nilai, ket) in zip(st.columns(4), kartu):
         kol.markdown(f'<div class="kartu"><div class="k-judul">{judul}</div><div class="k-nilai">{nilai}</div>'
@@ -219,8 +254,7 @@ with tab[0]:
 
     g1, g2 = st.columns([3, 2])
     with g1:
-        t = pd.DataFrame({"prioritas": ["HIGH", "MEDIUM", "LOW"],
-                          "baris": [int(r.loc[p, "baris"]) for p in ("HIGH", "MEDIUM", "LOW")]})
+        t = pd.DataFrame({"prioritas": ["HIGH", "MEDIUM"], "baris": [int(r["HIGH"]), int(r["MEDIUM"])]})
         fig = px.bar(t, x="prioritas", y="baris", color="prioritas", color_discrete_map=WARNA, text="baris",
                      title="Jumlah baris per prioritas")
         fig.update_layout(showlegend=False, xaxis_title="", yaxis_title="jumlah baris")
@@ -229,36 +263,29 @@ with tab[0]:
 
         # pie chart di bawah diagram batang
         pie = go.Figure(go.Pie(
-            labels=["Normal", "Kandidat anomali"], values=[n_normal, n_tinjau], hole=0.45,
-            marker=dict(colors=[WARNA["NORMAL"], WARNA["HIGH"]]), sort=False,
-            textinfo="label+percent", pull=[0, 0.06]))
+            labels=["Normal", "MEDIUM", "HIGH"], values=[int(r["NORMAL"]), int(r["MEDIUM"]), int(r["HIGH"])],
+            hole=0.45, sort=False, direction="clockwise", textinfo="label+percent",
+            marker=dict(colors=[WARNA["NORMAL"], WARNA["MEDIUM"], WARNA["HIGH"]]), pull=[0, 0.06, 0.06]))
         pie.update_layout(title="Perbandingan data normal dan anomali", showlegend=False)
         st.plotly_chart(tata(pie, 320), width="stretch")
     with g2:
         st.markdown("**Arti prioritas**")
-        for p in ("HIGH", "MEDIUM", "LOW"):
+        for p in ("HIGH", "MEDIUM", "NORMAL"):
             st.markdown(f'<div class="pri" style="border-left-color:{WARNA[p]}"><b>{p}</b><br>'
                         f'<span>{PENJELASAN[p]}</span></div>', unsafe_allow_html=True)
-        st.markdown(f'<div class="pri" style="border-left-color:{WARNA["NORMAL"]}"><b>NORMAL</b><br>'
-                    '<span>Tidak ada sinyal anomali. Tetap ditampilkan di tab Daftar Transaksi.</span></div>',
-                    unsafe_allow_html=True)
     catatan("Kandidat anomali adalah baris yang sebaiknya dicek, bukan berarti pasti salah. "
             "Hasil akhir menunggu validasi dari Warehouse.")
 
     with st.expander("Bagaimana jika batas daftar diubah?"):
         s = tabel_sensitivitas(out)
         fig = go.Figure()
-        fig.add_scatter(x=list(s.index), y=s["baris_gabungan"], mode="lines+markers", name="Gabungan IF dan LOF",
+        fig.add_scatter(x=list(s.index), y=s["Jumlah baris"], mode="lines+markers+text",
+                        text=[angka(v) for v in s["Jumlah baris"]], textposition="top center",
                         line=dict(color=AKSEN))
-        fig.add_scatter(x=list(s.index), y=s["irisan_IF_LOF"], mode="lines+markers", name="Irisan IF dan LOF",
-                        line=dict(color=WARNA["MEDIUM"]))
-        fig.update_layout(title="Ukuran daftar menurut batas", xaxis_title="batas per metode",
-                          yaxis_title="jumlah baris")
+        fig.update_layout(title="Jumlah kandidat menurut batas", xaxis_title="batas (% baris teratas)",
+                          yaxis_title="jumlah baris", showlegend=False)
         st.plotly_chart(tata(fig, 320), width="stretch")
-        kolom_s = {"baris_per_metode": "Baris per metode", "irisan_IF_LOF": "Irisan IF dan LOF",
-                   "baris_gabungan": "Baris gabungan", "shipment_gabungan": "Shipment terlibat",
-                   "%nilai": "% nilai uang"}
-        st.dataframe(s[[c for c in kolom_s if c in s.columns]].rename(columns=kolom_s).round(1), width="stretch")
+        st.dataframe(s.round(1), width="stretch")
 
 # ------------------------------------------------------------------ 2 daftar transaksi
 with tab[1]:
@@ -266,7 +293,7 @@ with tab[1]:
             "Kolom <b>Alasan</b> menjelaskan apa yang tidak biasa, bukan penyebabnya.")
     f1, f2, f3 = st.columns([2, 3, 2])
     mode = f1.radio("Tampilkan per", ["Baris transaksi", "Shipment"])
-    pil_p = f2.multiselect("Prioritas", ["HIGH", "MEDIUM", "LOW", "NORMAL"], default=["HIGH", "MEDIUM", "LOW", "NORMAL"])
+    pil_p = f2.multiselect("Prioritas", ["HIGH", "MEDIUM", "NORMAL"], default=["HIGH", "MEDIUM", "NORMAL"])
     pil_t = f3.multiselect("Tipe transaksi", sorted(semua["TIPE TRANSAKSI"].dropna().unique()),
                            placeholder="Semua tipe")
 
@@ -289,16 +316,19 @@ with tab[1]:
                            .to_csv(index=False).encode("utf-8-sig"), file_name=f"daftar_transaksi_{jenis.lower()}.csv",
                            mime="text/csv")
 
-        # ---- detail kasus
+        # ---- detail satu baris
         st.markdown("### Detail satu baris")
         if d.empty:
             st.info("Tidak ada baris yang cocok dengan filter.")
         else:
-            peta = {i: f"{i} ({p}) {n}" for i, p, n in zip(d["ID_BARIS_ASAL"], d["prioritas_label"], d["PRODUCT"])}
+            d_pilih = d.head(2000)
+            peta = {i: f"{i} ({p}) {n}" for i, p, n in
+                    zip(d_pilih["ID_BARIS_ASAL"], d_pilih["prioritas_label"], d_pilih["PRODUCT"])}
+            if len(d) > len(d_pilih):
+                st.caption("Daftar pilihan dibatasi 2.000 baris teratas dari hasil filter.")
             pilih = st.selectbox("Pilih baris", list(peta), format_func=lambda x: peta[x])
             baris = d[d["ID_BARIS_ASAL"] == pilih].iloc[0]
-            asal = out[out["ID_BARIS_ASAL"] == pilih].iloc[0]
-            lain = out[(out["PRODUCT CODE"] == asal["PRODUCT CODE"]) & (out["ID_BARIS_ASAL"] != pilih)]
+            lain = out[(out["PRODUCT CODE"] == baris["PRODUCT CODE"]) & (out["ID_BARIS_ASAL"] != pilih)]
             with st.container(border=True):
                 st.markdown(f"**Baris {html.escape(str(pilih))}** &nbsp; "
                             f'<span class="badge" style="background:{WARNA[baris["prioritas_label"]]};color:#fff">'
@@ -322,27 +352,23 @@ with tab[1]:
                     b.markdown("\n".join(teks))
                 c.markdown("**Alasan**")
                 c.markdown("\n".join(f"- {k}" for k in daftar_alasan(baris["alasan_statistik"])))
-                rank_lof = asal.get("rank_lof", None)
-                if pd.notna(baris["rank_if"]):
-                    st.caption(f"Peringkat Isolation Forest: {angka(baris['rank_if'])} dari {angka(len(out))}")
-                if rank_lof is not None and pd.notna(rank_lof):
-                    st.caption(f"Peringkat LOF: {angka(rank_lof)}")
+                st.caption(f"Peringkat Isolation Forest: {angka(baris['rank_if'])} dari {angka(len(out))}")
+                kena = [NAMA_AUDIT[k] for k in kolom_audit if bool(baris[k])]
+                st.caption("Aturan audit yang terpenuhi: " + (", ".join(kena) if kena else "tidak ada"))
                 if baris["prioritas_label"] != "NORMAL":
-                    st.caption(f"Sumber: {baris['sumber_tinjau']}. Status: menunggu validasi Warehouse.")
+                    st.caption("Status: menunggu validasi Warehouse.")
     else:
         ship = prioritas_shipment(out).reset_index()
         ship = ship[ship["prioritas_shipment"].isin(pil_p)]
-        if pil_t and "tipe" in ship.columns:
+        if pil_t:
             ship = ship[ship["tipe"].isin(pil_t)]
         st.write(f"{angka(len(ship))} shipment ditampilkan. Prioritas shipment mengikuti prioritas tertinggi di antara barisnya.")
         nama_kolom = {"NO SHIPMENT": "Shipment", "tgl": "Tanggal", "tipe": "Tipe transaksi", "n_baris": "Jumlah baris",
                       "n_baris_tinjau": "Baris kandidat", "skor_if_maks": "Skor tertinggi",
                       "total_nilai": "Total nilai (Rp)", "prioritas_shipment": "Prioritas"}
-        tampil = ship[[c for c in nama_kolom if c in ship.columns]].rename(columns=nama_kolom).head(30).copy()
-        if "Tanggal" in tampil.columns:
-            tampil["Tanggal"] = pd.to_datetime(tampil["Tanggal"]).dt.strftime("%d-%m-%Y")
-        if "Skor tertinggi" in tampil.columns:
-            tampil["Skor tertinggi"] = tampil["Skor tertinggi"].round(3)
+        tampil = ship[list(nama_kolom)].rename(columns=nama_kolom).head(30).copy()
+        tampil["Tanggal"] = pd.to_datetime(tampil["Tanggal"]).dt.strftime("%d-%m-%Y")
+        tampil["Skor tertinggi"] = tampil["Skor tertinggi"].round(3)
         st.dataframe(tampil, width="stretch", hide_index=True, height=420,
                      column_config={"Total nilai (Rp)": st.column_config.NumberColumn(format="%d")})
         st.caption("Maksimal 30 shipment teratas yang ditampilkan.")
@@ -377,14 +403,15 @@ with tab[2]:
 
     st.markdown("### Cara kerja")
     m1, m2, m3 = st.columns(3)
-    m1.markdown('<div class="kartu"><b>1. Isolation Forest (utama)</b><br><span style="font-size:.9rem">'
+    m1.markdown('<div class="kartu"><b>1. Isolation Forest</b><br><span style="font-size:.9rem">'
                 'Mencari baris yang mudah dipisahkan dari kebanyakan data. Semakin mudah dipisahkan, semakin janggal.'
                 '</span></div>', unsafe_allow_html=True)
-    m2.markdown('<div class="kartu"><b>2. LOF (pembanding)</b><br><span style="font-size:.9rem">'
-                'Mencari baris yang berada di area jauh lebih sepi dibanding tetangga terdekatnya.'
+    m2.markdown('<div class="kartu"><b>2. Prioritas</b><br><span style="font-size:.9rem">'
+                'Baris diurutkan menurut skor. 1% teratas masuk HIGH, sampai batas kandidat masuk MEDIUM, sisanya NORMAL.'
                 '</span></div>', unsafe_allow_html=True)
-    m3.markdown('<div class="kartu"><b>3. Prioritas</b><br><span style="font-size:.9rem">'
-                'Semakin banyak sinyal yang sepakat (kedua metode dan aturan audit), semakin tinggi prioritasnya.'
+    m3.markdown('<div class="kartu"><b>3. Aturan audit</b><br><span style="font-size:.9rem">'
+                'Pengecekan terpisah, misalnya harga nol, lonjakan harga, dan retur tanpa dokumen referensi. '
+                'Dipakai sebagai pembanding, tidak mengubah prioritas.'
                 '</span></div>', unsafe_allow_html=True)
 
     with st.expander("Catatan pembersihan data"):

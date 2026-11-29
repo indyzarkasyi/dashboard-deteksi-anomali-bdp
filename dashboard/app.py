@@ -559,7 +559,7 @@ with tab[4]:
 
     # ---- 2. presisi dari validasi Warehouse
     st.markdown("### Presisi dari validasi Warehouse")
-    st.write("Unggah daftar tinjau yang kolom **penilaian** (atau **valid_anomali**) sudah diisi Warehouse.")
+    st.write("Unggah daftar tinjau yang kolom **penilaian** sudah diisi Warehouse.")
     file_valid = st.file_uploader("Hasil validasi (CSV atau Excel)", type=["csv", "xlsx"], key="file_validasi")
     JAWABAN_VALID = ["Masalah nyata", "Kesalahan input"]
     if file_valid is None:

@@ -1,0 +1,19 @@
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Environment dan secrets
+.env
+.streamlit/secrets.toml
+
+# Editor
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db

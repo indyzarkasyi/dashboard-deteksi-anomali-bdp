@@ -270,20 +270,28 @@ with tab[0]:
 
     g1, g2 = st.columns([3, 2])
     with g1:
-        t = pd.DataFrame({"prioritas": ["HIGH", "MEDIUM"], "baris": [int(r["HIGH"]), int(r["MEDIUM"])]})
-        fig = px.bar(t, x="prioritas", y="baris", color="prioritas", color_discrete_map=WARNA, text="baris",
+        t = pd.DataFrame({"prioritas": ["HIGH", "MEDIUM", "NORMAL"],
+                          "baris": [int(r["HIGH"]), int(r["MEDIUM"]), int(r["NORMAL"])]})
+        t["teks"] = t["baris"].map(angka)
+        fig = px.bar(t, x="prioritas", y="baris", color="prioritas", color_discrete_map=WARNA, text="teks",
                      title="Jumlah baris per prioritas")
         fig.update_layout(showlegend=False, xaxis_title="", yaxis_title="jumlah baris")
-        fig.update_traces(textposition="outside")
-        st.plotly_chart(tata(fig, 300), width="stretch")
+        fig.update_traces(textposition="outside", cliponaxis=False)
+        fig.update_yaxes(range=[0, t["baris"].max() * 1.15])
+        st.plotly_chart(tata(fig, 320), width="stretch")
 
-        # pie chart di bawah diagram batang
+        # pie chart di bawah diagram batang: angka ditaruh di legenda supaya tidak menumpuk
+        total_baris = int(r.sum())
+        nama_pie = [f"{k}: {angka(v)} baris ({persen_id(v / total_baris)})"
+                    for k, v in (("Normal", r["NORMAL"]), ("MEDIUM", r["MEDIUM"]), ("HIGH", r["HIGH"]))]
         pie = go.Figure(go.Pie(
-            labels=["Normal", "MEDIUM", "HIGH"], values=[int(r["NORMAL"]), int(r["MEDIUM"]), int(r["HIGH"])],
-            hole=0.45, sort=False, direction="clockwise", textinfo="label+percent",
-            marker=dict(colors=[WARNA["NORMAL"], WARNA["MEDIUM"], WARNA["HIGH"]]), pull=[0, 0.06, 0.06]))
-        pie.update_layout(title="Perbandingan data normal dan anomali", showlegend=False)
-        st.plotly_chart(tata(pie, 320), width="stretch")
+            labels=nama_pie, values=[int(r["NORMAL"]), int(r["MEDIUM"]), int(r["HIGH"])],
+            hole=0.5, sort=False, direction="clockwise", textinfo="none",
+            marker=dict(colors=[WARNA["NORMAL"], WARNA["MEDIUM"], WARNA["HIGH"]],
+                        line=dict(color="#FFFFFF", width=2))))
+        pie.update_layout(title="Perbandingan data normal dan anomali", showlegend=True,
+                          legend=dict(orientation="v", yanchor="middle", y=0.5, xanchor="left", x=1.02))
+        st.plotly_chart(tata(pie, 340), width="stretch")
     with g2:
         st.markdown("**Arti prioritas**")
         for p in ("HIGH", "MEDIUM", "NORMAL"):

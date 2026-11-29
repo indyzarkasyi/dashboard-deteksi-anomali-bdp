@@ -402,7 +402,7 @@ with tab[0]:
 
 # ------------------------------------------------------------------ 2 daftar transaksi
 with tab[1]:
-    catatan("Semua baris transaksi ditampilkan dan diurutkan berdasarkan prioritas pemeriksaan. Kolom **Alasan** menjelaskan pola yang tidak biasa, bukan penyebab terjadinya anomali.")
+    catatan("Semua baris transaksi ditampilkan dan diurutkan berdasarkan prioritas pemeriksaan. Kolom Alasan menjelaskan pola yang tidak biasa, bukan penyebab terjadinya anomali.")
     f1, f2, f3 = st.columns([2, 3, 2])
     mode = f1.radio("Tampilkan per", ["Baris transaksi", "Shipment"])
     pil_p = f2.multiselect("Prioritas", ["HIGH", "MEDIUM", "NORMAL"], default=["HIGH", "MEDIUM", "NORMAL"])

@@ -16,6 +16,7 @@ import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
+from sklearn.ensemble import IsolationForest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -39,6 +40,17 @@ NAMA_AUDIT = {
     "audit_cabang_langka": "Cabang jarang muncul",
     "audit_shipment_kembar": "Shipment kembar",
 }
+FITUR = {
+    "z_log_qty_kelompok": ("baris", "QTY dibanding QTY biasa pada tipe transaksi yang sama"),
+    "z_log_nilai_kelompok": ("baris", "Nilai baris dibanding nilai biasa pada tipe transaksi yang sama"),
+    "lr_qty_produk": ("baris", "Selisih QTY dengan QTY biasa produk yang sama"),
+    "lr_hpc_produk": ("baris", "Selisih harga dengan harga produk yang sama di baris lain"),
+    "log_n_baris_shipment": ("shipment", "Jumlah baris dalam satu shipment"),
+    "z_log_nilai_shipment_kelompok": ("shipment", "Total nilai shipment dibanding shipment lain pada tipe yang sama"),
+    "porsi_nilai_baris": ("shipment", "Porsi nilai baris terhadap total nilai shipment"),
+    "kelangkaan_cabang": ("cabang", "Seberapa jarang cabang lawan transaksi itu muncul"),
+}
+FITUR_MODEL = list(FITUR)
 LOGO_BAWAAN = Path(__file__).resolve().parent / "assets" / "logo.png"
 
 st.set_page_config(page_title="Deteksi Anomali Transaksi Gudang", layout="wide")
@@ -128,6 +140,22 @@ def tabel_sensitivitas(out, daftar_persen=(0.01, 0.02, 0.03, 0.05, 0.10)):
                                        if audit_harga.sum() > 0 else np.nan),
         })
     return pd.DataFrame(baris).set_index("batas")
+
+
+def hitung_stabilitas(out, n_pohon, persen_batas, jumlah_seed=10):
+    """Jalankan Isolation Forest dengan beberapa seed, bandingkan dengan hasil utama."""
+    X = out[FITUR_MODEL].to_numpy(dtype=float)
+    utama = pd.Series(out["skor_if"].to_numpy())
+    n = int(np.ceil(persen_batas / 100 * len(out)))
+    top_utama = set(utama.nlargest(n).index)
+    spearman, jaccard = [], []
+    for s in range(jumlah_seed):
+        model = IsolationForest(n_estimators=n_pohon, max_samples="auto", contamination="auto", random_state=s)
+        skor = pd.Series(-model.fit(X).score_samples(X))
+        top = set(skor.nlargest(n).index)
+        spearman.append(skor.corr(utama, method="spearman"))
+        jaccard.append(len(top & top_utama) / len(top | top_utama) if (top | top_utama) else 1.0)
+    return pd.DataFrame({"Spearman": spearman, "Jaccard": jaccard}).describe().loc[["min", "50%", "max"]].T
 
 
 # ------------------------------------------------------------------ alasan dalam bahasa sederhana
@@ -236,6 +264,7 @@ if jalan or "hasil" not in st.session_state:
         with st.spinner("Menganalisis data..."):
             st.session_state["hasil"] = jalankan_pipeline(kirim, terima, param)
             st.session_state["sumber"] = sumber
+            st.session_state["param_run"] = {"persen": persen, "seed": int(seed), "pohon": int(pohon)}
     except ValueError as e:
         st.error(f"Data tidak bisa diproses: {e}")
         st.stop()
@@ -284,7 +313,7 @@ semua = out.assign(prioritas_label=out["prioritas"].astype(str))
 kolom_audit = [c for c in NAMA_AUDIT if c in semua.columns]
 
 st.write("")
-tab = st.tabs(["Ringkasan", "Daftar Transaksi", "Data dan Metode"])
+tab = st.tabs(["Ringkasan", "Daftar Transaksi", "Data", "Metode", "Evaluasi"])
 
 # ------------------------------------------------------------------ 1 ringkasan
 with tab[0]:
@@ -406,7 +435,7 @@ with tab[1]:
                      column_config={"Total nilai (Rp)": st.column_config.NumberColumn(format="%d")})
         st.caption("Maksimal 30 shipment teratas yang ditampilkan.")
 
-# ------------------------------------------------------------------ 3 data dan metode
+# ------------------------------------------------------------------ 3 data
 with tab[2]:
     if contoh:
         st.warning("Angka di dashboard ini berasal dari data contoh, bukan hasil penelitian.")
@@ -428,19 +457,6 @@ with tab[2]:
     st.caption("Data berasal dari laporan berkala, jadi tidak semua hari tercatat. "
                "Tanggal kosong belum tentu berarti tidak ada transaksi.")
 
-    st.markdown("### Cara kerja")
-    m1, m2, m3 = st.columns(3)
-    m1.markdown('<div class="kartu"><b>1. Isolation Forest</b><br><span style="font-size:.9rem">'
-                'Mencari baris yang mudah dipisahkan dari kebanyakan data. Semakin mudah dipisahkan, semakin janggal.'
-                '</span></div>', unsafe_allow_html=True)
-    m2.markdown('<div class="kartu"><b>2. Prioritas</b><br><span style="font-size:.9rem">'
-                'Baris diurutkan menurut skor. 1% teratas masuk HIGH, sampai batas kandidat masuk MEDIUM, sisanya NORMAL.'
-                '</span></div>', unsafe_allow_html=True)
-    m3.markdown('<div class="kartu"><b>3. Aturan audit</b><br><span style="font-size:.9rem">'
-                'Pengecekan terpisah, misalnya harga nol, lonjakan harga, dan retur tanpa dokumen referensi. '
-                'Dipakai sebagai pembanding, tidak mengubah prioritas.'
-                '</span></div>', unsafe_allow_html=True)
-
     with st.expander("Catatan pembersihan data"):
         st.caption("Data mentah tidak diubah. Setiap perubahan dicatat supaya bisa dilacak.")
         log = h.log_cleaning
@@ -450,9 +466,122 @@ with tab[2]:
             st.write("Aturan pemetaan nilai terpotong yang dipakai:")
             st.json(peta_nama)
 
+# ------------------------------------------------------------------ 4 metode
+with tab[3]:
+    st.markdown("### Alur analisis")
+    st.markdown("1. Data BDP Kirim dan Terima dibersihkan, data mentah tidak diubah.\n"
+                "2. Setiap baris dibuat fitur, misalnya perbandingan QTY dan harga dengan kebiasaan produk dan tipe transaksi.\n"
+                "3. Isolation Forest memberi skor kejanggalan pada tiap baris.\n"
+                "4. Baris diurutkan menurut skor, lalu diberi prioritas HIGH, MEDIUM, atau NORMAL.\n"
+                "5. Daftar kandidat diberikan ke Warehouse untuk divalidasi.")
+
+    st.markdown("### Metode yang dipakai")
+    m1, m2, m3 = st.columns(3)
+    m1.markdown('<div class="kartu"><b>Isolation Forest</b><br><span style="font-size:.9rem">'
+                'Mencari baris yang mudah dipisahkan dari kebanyakan data. Semakin mudah dipisahkan, semakin janggal. '
+                'Metode ini tidak butuh label benar atau salah, jadi cocok untuk data transaksi yang belum pernah diperiksa.'
+                '</span></div>', unsafe_allow_html=True)
+    m2.markdown('<div class="kartu"><b>Prioritas</b><br><span style="font-size:.9rem">'
+                'Baris diurutkan menurut skor. 1% teratas masuk HIGH, sampai batas kandidat masuk MEDIUM, sisanya NORMAL.'
+                '</span></div>', unsafe_allow_html=True)
+    m3.markdown('<div class="kartu"><b>Aturan audit</b><br><span style="font-size:.9rem">'
+                'Pengecekan terpisah, misalnya harga nol, lonjakan harga, dan retur tanpa dokumen referensi. '
+                'Dipakai sebagai pembanding, tidak mengubah prioritas.'
+                '</span></div>', unsafe_allow_html=True)
+
+    st.markdown("### Fitur yang dipakai model")
+    st.dataframe(pd.DataFrame([{"Fitur": k, "Tingkat": v[0], "Arti": v[1]} for k, v in FITUR.items()]),
+                 width="stretch", hide_index=True)
+
+    st.markdown("### Pengaturan yang dipakai")
+    pr = st.session_state.get("param_run", {"persen": persen, "seed": int(seed), "pohon": int(pohon)})
+    st.dataframe(pd.DataFrame({
+        "Pengaturan": ["Jumlah pohon Isolation Forest", "Seed acak", "Batas HIGH", "Batas kandidat (HIGH dan MEDIUM)"],
+        "Nilai": [str(pr["pohon"]), str(pr["seed"]), "1% baris teratas", f"{pr['persen']}% baris teratas"],
+    }), width="stretch", hide_index=True)
+
+# ------------------------------------------------------------------ 5 evaluasi
+with tab[4]:
+    catatan("Isolation Forest tidak memakai label, jadi akurasi (berapa persen yang benar) belum bisa dihitung langsung. "
+            "Sebagai gantinya ada tiga ukuran: <b>kestabilan model</b>, <b>kesesuaian dengan aturan audit</b>, dan "
+            "<b>presisi dari validasi Warehouse</b>.")
+
+    # ---- 1. kesesuaian dengan aturan audit
+    st.markdown("### Kesesuaian dengan aturan audit")
+    kandidat = out["prioritas"].astype(str) != "NORMAL"
+    rasio = kandidat.mean()
+    baris_audit = []
+    for k in kolom_audit:
+        m = out[k].astype(bool)
+        total, masuk = int(m.sum()), int((m & kandidat).sum())
+        harapan = total * rasio
+        baris_audit.append({"Aturan audit": NAMA_AUDIT[k], "Jumlah baris": total, "Masuk kandidat": masuk,
+                            "Harapan jika acak": round(harapan, 1),
+                            "Lift (x)": round(masuk / harapan, 1) if harapan > 0 else np.nan})
+    if baris_audit:
+        st.dataframe(pd.DataFrame(baris_audit), width="stretch", hide_index=True)
+        st.caption("Lift di atas 1x berarti model menangkap baris bermasalah lebih banyak daripada kebetulan. "
+                   "Harapan jika acak dihitung dari proporsi baris kandidat terhadap seluruh data.")
+    else:
+        st.info("Kolom aturan audit tidak ditemukan pada hasil analisis.")
+
+    # ---- kestabilan model
+    st.markdown("### Kestabilan model")
+    st.write("Model dijalankan ulang dengan 10 seed acak berbeda, lalu hasilnya dibandingkan dengan hasil utama.")
+    if not all(f in out.columns for f in FITUR_MODEL):
+        st.info("Kolom fitur model tidak ditemukan pada hasil analisis, jadi kestabilan belum bisa dihitung.")
+    else:
+        kunci = f"stabilitas_{jenis}"
+        if st.button("Hitung kestabilan", key=f"tombol_{kunci}"):
+            pr_s = st.session_state.get("param_run", {"persen": persen, "pohon": int(pohon)})
+            with st.spinner("Menjalankan 10 model..."):
+                st.session_state[kunci] = hitung_stabilitas(out, pr_s["pohon"], pr_s["persen"])
+        if kunci in st.session_state:
+            st.dataframe(st.session_state[kunci].rename(columns={"min": "Terendah", "50%": "Median", "max": "Tertinggi"})
+                         .round(3), width="stretch")
+            st.caption("Spearman mendekati 1 berarti urutan skor hampir sama walau seed diganti. "
+                       "Jaccard menunjukkan seberapa mirip daftar kandidat antar seed (1 berarti sama persis).")
+
+    # ---- 2. presisi dari validasi Warehouse
+    st.markdown("### Presisi dari validasi Warehouse")
+    st.write("Unggah daftar tinjau yang kolom **valid_anomali**-nya sudah diisi Warehouse.")
+    file_valid = st.file_uploader("Hasil validasi (CSV)", type="csv", key="file_validasi")
+    JAWABAN_VALID = ["Masalah nyata", "Kesalahan input"]
+    if file_valid is None:
+        st.info("Belum ada hasil validasi. Presisi akan dihitung setelah file diunggah.")
+    else:
+        val = pd.read_csv(file_valid)
+        if "valid_anomali" not in val.columns:
+            st.error("File tidak punya kolom 'valid_anomali'.")
+        else:
+            v = val["valid_anomali"].astype("string").str.strip()
+            dinilai = v.notna() & (v != "")
+            yakin = dinilai & (v != "Tidak yakin")
+            konfirmasi = v.isin(JAWABAN_VALID)
+            presisi = konfirmasi.sum() / yakin.sum() if yakin.sum() else np.nan
+            k1, k2, k3 = st.columns(3)
+            for kol, judul, nilai, ket in [
+                (k1, "Baris sudah dinilai", angka(dinilai.sum()), f"dari {angka(len(val))} baris di file"),
+                (k2, "Terkonfirmasi", angka(konfirmasi.sum()), "masalah nyata atau kesalahan input"),
+                (k3, "Presisi", persen_id(presisi) if pd.notna(presisi) else "-", "tidak menghitung jawaban 'Tidak yakin'"),
+            ]:
+                kol.markdown(f'<div class="kartu"><div class="k-judul">{judul}</div><div class="k-nilai">{nilai}</div>'
+                             f'<div class="k-ket">{ket}</div></div>', unsafe_allow_html=True)
+            st.write("")
+            rekap = v[dinilai].value_counts().rename_axis("Penilaian").reset_index(name="Jumlah baris")
+            st.dataframe(rekap, width="stretch", hide_index=True)
+            if "prioritas" in val.columns:
+                per = (pd.DataFrame({"Prioritas": val["prioritas"], "yakin": yakin, "ok": konfirmasi})
+                       .groupby("Prioritas").agg(Dinilai=("yakin", "sum"), Terkonfirmasi=("ok", "sum")))
+                per["Presisi"] = (per["Terkonfirmasi"] / per["Dinilai"].replace(0, np.nan)).map(
+                    lambda x: persen_id(x) if pd.notna(x) else "-")
+                st.markdown("**Presisi menurut prioritas**")
+                st.dataframe(per.reset_index(), width="stretch", hide_index=True)
+
     st.markdown("### Batasan")
     st.markdown("- Data berasal dari laporan berkala, bukan catatan harian yang lengkap.\n"
                 "- Hasil berupa kandidat anomali dan belum divalidasi Warehouse.\n"
                 "- Batas daftar (3%) adalah pilihan awal, bukan angka baku.\n"
+                "- Presisi hanya menilai baris yang masuk daftar. Anomali yang tidak terdeteksi tidak ikut terhitung.\n"
                 "- Model hanya menilai pola yang ada pada fitur. Dokumen referensi yang kosong dan shipment kembar "
                 "dicek lewat aturan audit terpisah.")

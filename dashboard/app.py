@@ -30,9 +30,9 @@ URUTAN = {"HIGH": 0, "MEDIUM": 1, "NORMAL": 2}
 KODE = {"HIGH": 2, "MEDIUM": 1, "NORMAL": 0}
 BALIK = {v: k for k, v in KODE.items()}
 PENJELASAN = {
-    "HIGH": "1% baris dengan skor Isolation Forest tertinggi. Diperiksa lebih dulu.",
-    "MEDIUM": "Di luar 1% teratas, tapi masih masuk batas kandidat. Perlu dipantau.",
-    "NORMAL": "Di luar batas kandidat. Tetap ditampilkan di tab Daftar Transaksi.",
+    "HIGH": "1% baris dengan skor anomali tertinggi. Menjadi prioritas pemeriksaan pertama.",
+    "MEDIUM": "Baris di luar 1% teratas, tetapi masih termasuk dalam batas kandidat. Perlu ditinjau.",
+    "NORMAL": "Baris di luar batas kandidat. Tetap ditampilkan pada tab Daftar Transaksi.",
 }
 NAMA_AUDIT = {
     "audit_hpc_nol": "Harga nol",
@@ -314,7 +314,7 @@ with kiri:
     st.markdown("# Deteksi Anomali Transaksi Gudang")
     if nama_pt.strip():
         st.markdown(f'<div class="sub">{html.escape(nama_pt.strip())}</div>', unsafe_allow_html=True)
-    st.markdown('<div class="sub">Data pengiriman dan penerimaan barang, dianalisis dengan Isolation Forest</div>',
+    st.markdown('<div class="sub">Analisis data pengiriman dan penerimaan barang menggunakan metode Isolation Forest</div>',
                 unsafe_allow_html=True)
     if contoh:
         st.markdown('<span class="badge b-contoh">Data contoh</span>', unsafe_allow_html=True)
@@ -400,8 +400,7 @@ with tab[0]:
 
 # ------------------------------------------------------------------ 2 daftar transaksi
 with tab[1]:
-    catatan("Semua baris transaksi, diurutkan dari yang paling perlu dicek. Baris normal juga ditampilkan. "
-            "Kolom <b>Alasan</b> menjelaskan apa yang tidak biasa, bukan penyebabnya.")
+    catatan("Semua baris transaksi ditampilkan dan diurutkan berdasarkan prioritas pemeriksaan, termasuk baris normal. Kolom Alasan menjelaskan pola yang tidak biasa, bukan penyebab terjadinya anomali.")
     f1, f2, f3 = st.columns([2, 3, 2])
     mode = f1.radio("Tampilkan per", ["Baris transaksi", "Shipment"])
     pil_p = f2.multiselect("Prioritas", ["HIGH", "MEDIUM", "NORMAL"], default=["HIGH", "MEDIUM", "NORMAL"])
@@ -515,9 +514,7 @@ with tab[3]:
 
 # ------------------------------------------------------------------ 5 evaluasi
 with tab[4]:
-    catatan("Isolation Forest tidak memakai label, jadi akurasi (berapa persen yang benar) belum bisa dihitung langsung. "
-            "Sebagai gantinya ada tiga ukuran: <b>kestabilan model</b>, <b>kesesuaian dengan aturan audit</b>, dan "
-            "<b>presisi dari validasi Warehouse</b>.")
+    catatan("Isolation Forest tidak menggunakan label normal atau anomali sebagai acuan, sehingga akurasi belum dapat dihitung secara langsung. Evaluasi dilakukan melalui tiga aspek: kestabilan hasil deteksi, kesesuaian dengan aturan audit, dan presisi berdasarkan validasi Warehouse.")
 
     # ---- 1. kesesuaian dengan aturan audit
     st.markdown("### Kesesuaian dengan aturan audit")
@@ -540,7 +537,7 @@ with tab[4]:
 
     # ---- kestabilan model
     st.markdown("### Kestabilan model")
-    st.write("Model dijalankan ulang dengan 10 seed acak berbeda, lalu hasilnya dibandingkan dengan hasil utama.")
+    st.write("Model diuji dengan 10 pengaturan angka acak berbeda untuk melihat apakah hasil deteksinya tetap konsisten.")
     if not all(f in out.columns for f in FITUR_MODEL):
         st.info("Kolom fitur model tidak ditemukan pada hasil analisis, jadi kestabilan belum bisa dihitung.")
     else:
@@ -552,12 +549,12 @@ with tab[4]:
         if kunci in st.session_state:
             st.dataframe(st.session_state[kunci].rename(columns={"min": "Terendah", "50%": "Median", "max": "Tertinggi"})
                          .round(3), width="stretch")
-            st.caption("Spearman mendekati 1 berarti urutan skor hampir sama walau seed diganti. "
-                       "Jaccard menunjukkan seberapa mirip daftar kandidat antar seed (1 berarti sama persis).")
+            st.caption("Spearman mendekati 1 menunjukkan bahwa urutan skor relatif konsisten meskipun seed diubah."
+                       "Jaccard menunjukkan tingkat kemiripan daftar kandidat antar-seed, dengan nilai 1 berarti daftar kandidat sama persis.")
 
     # ---- 2. presisi dari validasi Warehouse
     st.markdown("### Presisi dari validasi Warehouse")
-    st.write("Unggah daftar tinjau yang kolom **penilaian** (atau **valid_anomali**) sudah diisi Warehouse.")
+    st.write("Unggah daftar tinjau yang telah dilengkapi penilaian oleh pihak Warehouse.")
     file_valid = st.file_uploader("Hasil validasi (CSV atau Excel)", type=["csv", "xlsx"], key="file_validasi")
     JAWABAN_VALID = ["Masalah nyata", "Kesalahan input"]
     if file_valid is None:
@@ -611,8 +608,7 @@ with tab[4]:
 
     st.markdown("### Batasan")
     st.markdown("- Data berasal dari laporan berkala, bukan catatan harian yang lengkap.\n"
-                "- Hasil berupa kandidat anomali dan belum divalidasi Warehouse.\n"
-                "- Batas daftar (3%) adalah pilihan awal, bukan angka baku.\n"
-                "- Presisi hanya menilai baris yang masuk daftar. Anomali yang tidak terdeteksi tidak ikut terhitung.\n"
-                "- Model hanya menilai pola yang ada pada fitur. Dokumen referensi yang kosong dan shipment kembar "
-                "dicek lewat aturan audit terpisah.")
+                "- Hasil berupa kandidat anomali yang masih memerlukan validasi dari pihak Warehouse.\n"
+                "- Batas daftar tinjau sebesar 3% ditetapkan sebagai parameter awal dan dapat disesuaikan.\n"
+                "- Presisi hanya mengukur ketepatan kandidat yang masuk daftar tinjau.\n"
+                "- Dokumen referensi kosong dan shipment kembar diperiksa melalui aturan audit terpisah.")

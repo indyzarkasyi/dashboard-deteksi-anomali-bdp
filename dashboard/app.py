@@ -551,7 +551,7 @@ with tab[4]:
 
     # ---- 2. presisi dari validasi Warehouse
     st.markdown("### Presisi dari validasi Warehouse")
-    st.write("Unggah daftar tinjau yang kolom **valid_anomali**-nya sudah diisi Warehouse.")
+    st.write("Unggah daftar tinjau yang kolom **penilaian** (atau **valid_anomali**) sudah diisi Warehouse.")
     file_valid = st.file_uploader("Hasil validasi (CSV atau Excel)", type=["csv", "xlsx"], key="file_validasi")
     JAWABAN_VALID = ["Masalah nyata", "Kesalahan input"]
     if file_valid is None:
@@ -564,16 +564,24 @@ with tab[4]:
             val = None
         if val is not None:
             val.columns = [str(c).strip() for c in val.columns]
-            val = val.rename(columns={c: c.lower() for c in val.columns if c.lower() in ("valid_anomali", "prioritas")})
+            val = val.rename(columns={c: c.lower() for c in val.columns if c.lower() in ("valid_anomali", "prioritas", "penilaian")})
+            if "valid_anomali" not in val.columns and "penilaian" in val.columns:
+                val = val.rename(columns={"penilaian": "valid_anomali"})
+            # file Warehouse tidak membawa kolom prioritas, ambil dari hasil analisis lewat ID_BARIS_ASAL
+            if "prioritas" not in val.columns and "ID_BARIS_ASAL" in val.columns:
+                peta_pri = pd.concat([x[["ID_BARIS_ASAL", "prioritas"]] for x in h.hasil.values()])
+                peta_pri = dict(zip(peta_pri["ID_BARIS_ASAL"].astype(str), peta_pri["prioritas"].astype(str)))
+                val["prioritas"] = val["ID_BARIS_ASAL"].astype(str).map(peta_pri)
         if val is None:
             pass
         elif "valid_anomali" not in val.columns:
-            st.error("File tidak punya kolom 'valid_anomali'. Kolom yang terbaca: " + ", ".join(map(str, val.columns)))
+            st.error("File tidak punya kolom 'penilaian' atau 'valid_anomali'. Kolom yang terbaca: " + ", ".join(map(str, val.columns)))
         else:
             v = val["valid_anomali"].astype("string").str.strip()
+            v_kecil = v.str.lower()
             dinilai = v.notna() & (v != "")
-            yakin = dinilai & (v != "Tidak yakin")
-            konfirmasi = v.isin(JAWABAN_VALID)
+            yakin = dinilai & (v_kecil != "tidak yakin")
+            konfirmasi = v_kecil.isin([j.lower() for j in JAWABAN_VALID])
             presisi = konfirmasi.sum() / yakin.sum() if yakin.sum() else np.nan
             k1, k2, k3 = st.columns(3)
             for kol, judul, nilai, ket in [

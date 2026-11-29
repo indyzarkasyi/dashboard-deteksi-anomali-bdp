@@ -7,6 +7,7 @@ Logo (opsional): taruh file di dashboard/assets/logo.png, atau unggah lewat pane
 """
 
 import html
+import io
 import re
 import sys
 from pathlib import Path
@@ -156,6 +157,23 @@ def hitung_stabilitas(out, n_pohon, persen_batas, jumlah_seed=10):
         spearman.append(skor.corr(utama, method="spearman"))
         jaccard.append(len(top & top_utama) / len(top | top_utama) if (top | top_utama) else 1.0)
     return pd.DataFrame({"Spearman": spearman, "Jaccard": jaccard}).describe().loc[["min", "50%", "max"]].T
+
+
+def baca_validasi(file):
+    """Baca file hasil validasi (CSV atau Excel). Mencoba beberapa pemisah dan encoding."""
+    data = file.getvalue()
+    if file.name.lower().endswith((".xlsx", ".xls")):
+        return pd.read_excel(io.BytesIO(data))
+    galat = None
+    for enc in ("utf-8-sig", "cp1252"):
+        for opsi in ({"sep": None, "engine": "python"}, {"sep": ";"}, {"sep": ","}):
+            try:
+                df = pd.read_csv(io.BytesIO(data), encoding=enc, **opsi)
+                if df.shape[1] > 1:
+                    return df
+            except (pd.errors.ParserError, UnicodeDecodeError, pd.errors.EmptyDataError) as e:
+                galat = e
+    raise ValueError(f"File tidak bisa dibaca sebagai tabel ({galat})")
 
 
 # ------------------------------------------------------------------ alasan dalam bahasa sederhana
@@ -534,14 +552,23 @@ with tab[4]:
     # ---- 2. presisi dari validasi Warehouse
     st.markdown("### Presisi dari validasi Warehouse")
     st.write("Unggah daftar tinjau yang kolom **valid_anomali**-nya sudah diisi Warehouse.")
-    file_valid = st.file_uploader("Hasil validasi (CSV)", type="csv", key="file_validasi")
+    file_valid = st.file_uploader("Hasil validasi (CSV atau Excel)", type=["csv", "xlsx"], key="file_validasi")
     JAWABAN_VALID = ["Masalah nyata", "Kesalahan input"]
     if file_valid is None:
         st.info("Belum ada hasil validasi. Presisi akan dihitung setelah file diunggah.")
     else:
-        val = pd.read_csv(file_valid)
-        if "valid_anomali" not in val.columns:
-            st.error("File tidak punya kolom 'valid_anomali'.")
+        try:
+            val = baca_validasi(file_valid)
+        except Exception as e:
+            st.error(f"File tidak bisa dibaca: {e}")
+            val = None
+        if val is not None:
+            val.columns = [str(c).strip() for c in val.columns]
+            val = val.rename(columns={c: c.lower() for c in val.columns if c.lower() in ("valid_anomali", "prioritas")})
+        if val is None:
+            pass
+        elif "valid_anomali" not in val.columns:
+            st.error("File tidak punya kolom 'valid_anomali'. Kolom yang terbaca: " + ", ".join(map(str, val.columns)))
         else:
             v = val["valid_anomali"].astype("string").str.strip()
             dinilai = v.notna() & (v != "")

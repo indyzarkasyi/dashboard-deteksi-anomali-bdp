@@ -229,7 +229,23 @@ with kiri:
 with kanan:
     jenis = st.radio("Jenis BDP", ["KIRIM", "TERIMA"], horizontal=True)
 
-out = h.hasil[jenis]
+out = h.hasil[jenis].copy()
+
+# pengaman: lengkapi kolom yang belum ada kalau paket anomali_bdp masih versi lama
+if "skor_if" not in out.columns:
+    st.error("Hasil analisis tidak punya kolom 'skor_if'. Paket anomali_bdp perlu disesuaikan dengan Notebook 03.")
+    st.write("Kolom yang tersedia:", list(out.columns))
+    st.stop()
+if "rank_if" not in out.columns:
+    out["rank_if"] = out["skor_if"].rank(ascending=False, method="first").astype(int)
+if "prioritas" not in out.columns:
+    n_batas = int(np.ceil(persen / 100 * len(out)))
+    n_atas = int(np.ceil(0.01 * len(out)))
+    out["prioritas"] = np.select([out["rank_if"] <= n_atas, out["rank_if"] <= n_batas],
+                                 ["HIGH", "MEDIUM"], default="NORMAL")
+if "alasan_statistik" not in out.columns:
+    out["alasan_statistik"] = ""
+
 semua = out.assign(prioritas_label=out["prioritas"].astype(str))
 kolom_audit = [c for c in NAMA_AUDIT if c in semua.columns]
 

@@ -56,6 +56,9 @@ LOGO_BAWAAN = Path(__file__).resolve().parent / "assets" / "logo.png"
 
 st.set_page_config(page_title="Deteksi Anomali Transaksi Gudang", layout="wide")
 st.markdown(f"""<style>
+@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+html, body, .stApp, .stMarkdown, p, li, label, button, input, textarea, select, h1, h2, h3, h4,
+[data-testid="stSidebar"], [data-testid="stMetric"], [data-baseweb="tab"] {{font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif !important;}}
 .block-container {{padding-top: 1.6rem; max-width: 1250px;}}
 h1 {{font-size: 1.8rem !important; color: #16336B; margin-bottom: 0;}}
 h2, h3 {{color: #16336B;}}
